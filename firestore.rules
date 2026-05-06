@@ -1,0 +1,107 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Common Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Role Checks
+    function getUserData(userId) {
+      return get(/databases/$(database)/documents/users/$(userId)).data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && getUserData(request.auth.uid).role == 'admin';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // User Profile Rules
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      
+      allow create: if isOwner(userId) 
+        && isValidUser(incoming())
+        && incoming().role == 'user'; // Prevent self-elevating to admin
+        
+      allow update: if (isOwner(userId) || isAdmin())
+        && isValidUser(incoming())
+        && (
+          // Admin can change roles
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName'])) ||
+          // User can only change displayName
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName']))
+        );
+
+      function isValidUser(data) {
+        return data.keys().hasAll(['uid', 'email', 'role', 'displayName', 'createdAt'])
+          && data.uid is string
+          && data.email is string
+          && data.role in ['admin', 'user']
+          && data.displayName is string
+          && data.displayName.size() <= 100;
+      }
+    }
+
+    // Incident Report Rules
+    match /reports/{reportId} {
+      // Users can see their own reports. Admins can see all.
+      allow get: if isSignedIn() && (resource.data.reporterId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.reporterId == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() 
+        && isValidReport(incoming())
+        && incoming().reporterId == request.auth.uid
+        && incoming().status == 'pending';
+
+      allow update: if isSignedIn() && (
+        // Admin actions
+        (isAdmin() && isValidReport(incoming()) && (
+          // Action: Update Status/Notes
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNotes', 'updatedAt'])
+        )) ||
+        // User actions (maybe cancel?)
+        (existing().reporterId == request.auth.uid && isValidReport(incoming()) && (
+          // Action: Cancel (if still pending)
+          existing().status == 'pending' && 
+          incoming().status == 'rejected' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        ))
+      );
+
+      function isValidReport(data) {
+        return data.keys().hasAll(['type', 'status', 'description', 'createdAt', 'reporterId'])
+          && data.type in ['Fire', 'Medical', 'Crime', 'Traffic', 'Utility', 'Other']
+          && data.status in ['pending', 'investigating', 'resolved', 'rejected']
+          && data.description is string && data.description.size() <= 2000
+          && data.reporterId is string;
+      }
+    }
+  }
+}

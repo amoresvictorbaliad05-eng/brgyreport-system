@@ -1,0 +1,6 @@
+{
+  "name": "Barangay Incident Manager",
+  "description": "A high-converting incident reporting and analytics platform for local government units, featuring public reporting and admin dashboards.",
+  "requestFramePermissions": ["geolocation", "camera"],
+  "majorCapabilities": []
+}
